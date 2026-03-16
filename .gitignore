@@ -1,0 +1,10 @@
+.venv/
+data/
+zips/
+*.pt
+*.pth
+*.tar
+slurm-*.out
+__pycache__/
+*.pyc
+.python-version

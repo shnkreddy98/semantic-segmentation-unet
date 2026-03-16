@@ -1,0 +1,33 @@
+Region: us-east-1
+
+Image:
+  Os: ubuntu2204
+
+SharedStorage:
+  - MountDir: /shared
+    Name: shared-fs
+    StorageType: FsxLustre
+    FsxLustreSettings:
+      StorageCapacity: 1200
+      DeploymentType: SCRATCH_1
+      StorageType: SSD
+
+HeadNode:
+  InstanceType: c5.xlarge
+  Networking:
+    SubnetId: subnet-xxxxxxxxxxxxxxxxx
+  Ssh:
+    KeyName: hhmi-ed25519
+
+Scheduling:
+  Scheduler: slurm
+  SlurmQueues:
+  - Name: train
+    ComputeResources:
+    - Name: g4dnxlarge
+      InstanceType: g4dn.xlarge
+      MinCount: 0
+      MaxCount: 5
+    Networking:
+      SubnetIds:
+      - subnet-xxxxxxxxxxxxxxxxx
