@@ -17,6 +17,21 @@ from src.model import UNET
 from src.dataset import COCODataset
 
 
+class DiceLoss(nn.Module):
+    def __init__(self, smooth=1e-6):
+        super().__init__()
+        self.smooth = smooth
+
+    def forward(self, predictions, targets):
+        probs = torch.softmax(predictions, dim=1)
+        targets_one_hot = torch.zeros_like(probs)
+        targets_one_hot.scatter_(1, targets.unsqueeze(1), 1)
+        intersection = (probs * targets_one_hot).sum(dim=(2, 3))
+        union = probs.sum(dim=(2, 3)) + targets_one_hot.sum(dim=(2, 3))
+        dice = (2 * intersection + self.smooth) / (union + self.smooth)
+        return 1 - dice.mean()
+
+
 def ddp_setup():
     torch.cuda.set_device(int(os.environ["LOCAL_RANK"]))
     init_process_group(backend="nccl")
@@ -40,7 +55,8 @@ class Trainer:
         self.save_every = save_every
         self.epochs_run = 0
         self.snapshot_path = snapshot_path
-        self.criterion = nn.CrossEntropyLoss()
+        self.ce_loss = nn.CrossEntropyLoss()
+        self.dice_loss = DiceLoss()
         self.scaler = torch.amp.GradScaler()
 
         if os.path.exists(snapshot_path):
@@ -60,7 +76,7 @@ class Trainer:
         self.optimizer.zero_grad(set_to_none=True)
         with torch.amp.autocast("cuda"):
             outputs = self.model(source)
-            loss = self.criterion(outputs, targets)
+            loss = self.ce_loss(outputs, targets) + self.dice_loss(outputs, targets)
         self.scaler.scale(loss).backward()
         self.scaler.step(self.optimizer)
         self.scaler.update()
@@ -104,8 +120,8 @@ def load_train_objs(hyper_params: dict) -> tuple:
             A.HorizontalFlip(p=0.5),
             A.VerticalFlip(p=0.1),
             A.Normalize(
-                mean=[0.0, 0.0, 0.0],
-                std=[1.0, 1.0, 1.0],
+                mean=[0.485, 0.456, 0.406],
+                std=[0.229, 0.224, 0.225],
                 max_pixel_value=255.0,
             ),
             ToTensorV2(),
