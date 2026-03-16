@@ -14,55 +14,211 @@ Input (3, H, W)
   → Output (91, H, W)
 ```
 
-## Setup
+---
+
+## Local Setup
+
+### 1. Install uv
 
 ```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+source $HOME/.local/bin/env
+```
+
+### 2. Clone and install dependencies
+
+```bash
+git clone <your-repo-url>
+cd semantic-segmentation
 uv sync
 ```
 
-Download COCO train data:
+### 3. Download COCO data
+
 ```bash
 bash download_coco.sh
 ```
 
-This downloads to `data/` with the expected structure:
+Downloads train images (~18GB) and annotations (~241MB) to `data/`:
 ```
 data/
   train2017/
   annotations/
 ```
 
-## Training
+### 4. Train locally
 
-Edit `params.yaml` to set hyperparameters:
+Edit `params.yaml` to adjust hyperparameters before running:
 
 ```yaml
 LEARNING_RATE: 0.0001
 IMAGE_HEIGHT: 160
 IMAGE_WIDTH: 240
-BATCH_SIZE: 4
 NUM_CLASSES: 91
 DATA_DIR: data
 ```
 
-Single node, all GPUs:
+Single node, all available GPUs:
 ```bash
 torchrun --nproc_per_node=gpu main.py <total_epochs> <save_every> --batch_size 4
 ```
 
-Resume from snapshot:
+Resume from a previous snapshot:
 ```bash
 torchrun --nproc_per_node=gpu main.py <total_epochs> <save_every> --snapshot_path snapshot.pt
 ```
 
-## Multi-node (Slurm / AWS ParallelCluster)
+---
 
-Update `sbatch_run.sh` with your node count and submit:
+## AWS Multi-node Setup (ParallelCluster + Slurm)
+
+This runs distributed training across multiple GPU instances on AWS. You need a management EC2 instance (any size, even t2.micro) to set up the cluster from.
+
+### 1. On your management EC2 instance, install pcluster
+
+```bash
+python3 -m pip install --upgrade pip
+python3 -m pip install --user --upgrade virtualenv
+python3 -m virtualenv ~/apc-ve
+source ~/apc-ve/bin/activate
+python3 -m pip install --upgrade "aws-parallelcluster"
+
+# install Node.js (required by pcluster)
+curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.38.0/install.sh | bash
+chmod ug+x ~/.nvm/nvm.sh
+source ~/.nvm/nvm.sh
+nvm install --lts
+
+# verify
+pcluster version
+```
+
+> Each new session you'll need to reactivate the venv: `source ~/apc-ve/bin/activate`
+
+### 2. Attach an IAM role to the management instance
+
+Go to **AWS Console → EC2 → Your instance → Actions → Security → Modify IAM role** and attach a role with `AdministratorAccess`. This lets pcluster talk to AWS APIs without credentials.
+
+### 3. Configure AWS region
+
+```bash
+aws configure
+# leave keys blank, just set region and output format
+# Default region: us-east-1
+# Default output: json
+```
+
+### 4. Create a key pair
+
+Go to **AWS Console → EC2 → Key Pairs** (region: us-east-1) → Create key pair → type **ED25519**. Download the `.pem` to your local machine.
+
+### 5. Configure the cluster
+
+Update `config.yaml` with your subnet and key name:
+
+```yaml
+Region: us-east-1
+
+Image:
+  Os: ubuntu2204
+
+SharedStorage:
+  - MountDir: /shared
+    Name: shared-fs
+    StorageType: FsxLustre
+    FsxLustreSettings:
+      StorageCapacity: 1200
+      DeploymentType: SCRATCH_1
+      StorageType: SSD
+
+HeadNode:
+  InstanceType: c5.xlarge
+  Networking:
+    SubnetId: <your-subnet-id>
+  Ssh:
+    KeyName: <your-key-name>
+
+Scheduling:
+  Scheduler: slurm
+  SlurmQueues:
+  - Name: train
+    ComputeResources:
+    - Name: g4dnxlarge
+      InstanceType: g4dn.xlarge
+      MinCount: 0
+      MaxCount: 5
+    Networking:
+      SubnetIds:
+      - <your-subnet-id>
+```
+
+> **Note:** `g4dn.xlarge` has 1 T4 GPU (16GB VRAM) per node. Make sure you have a vCPU quota for G instances — request an increase via **AWS Console → Service Quotas → EC2 → Running On-Demand G and VT instances** (need at least 20 vCPUs for 5 nodes).
+
+### 6. Create the cluster
+
+```bash
+pcluster create-cluster --cluster-name dist-ml --cluster-configuration config.yaml --region us-east-1
+```
+
+Track progress:
+```bash
+pcluster list-clusters --region us-east-1
+```
+
+Wait until `clusterStatus` shows `CREATE_COMPLETE`.
+
+### 7. SSH into the head node
+
+```bash
+pcluster ssh --cluster-name dist-ml -i ~/path/to/your-key.pem --region us-east-1
+```
+
+### 8. On the head node, install uv and clone the repo
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+source $HOME/.local/bin/env
+cd /shared
+git clone <your-repo-url>
+cd semantic-segmentation
+uv sync
+```
+
+### 9. Download COCO to shared storage
+
+Update `DATA_DIR` in `params.yaml` to `/shared/data`, then:
+
+```bash
+bash download_coco.sh
+```
+
+All compute nodes share `/shared` via FSx Lustre so the data only needs to be downloaded once.
+
+### 10. Submit the training job
+
+Update `sbatch_run.sh` with your node count if needed, then:
+
 ```bash
 sbatch sbatch_run.sh
 ```
 
-Snapshots are saved to `snapshot.pt` every `save_every` epochs from rank 0. Training automatically resumes from the latest snapshot if one exists.
+Monitor the job:
+```bash
+squeue                  # job status
+tail -f slurm-<id>.out  # live logs
+```
+
+Snapshots are saved to `snapshot.pt` every `save_every` epochs from rank 0. If the job is interrupted, resubmitting will automatically resume from the latest snapshot.
+
+### 11. Delete the cluster when done
+
+```bash
+pcluster delete-cluster --cluster-name dist-ml --region us-east-1
+```
+
+This terminates all compute nodes and deletes the FSx filesystem. Don't forget this step — FSx bills continuously until deleted.
+
+---
 
 ## Dataset
 
