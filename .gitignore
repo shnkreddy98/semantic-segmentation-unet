@@ -1,4 +1,10 @@
 .venv/
+
+# Terraform
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.backup
 data/
 zips/
 *.pt

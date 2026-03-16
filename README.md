@@ -74,6 +74,43 @@ torchrun --nproc_per_node=gpu main.py <total_epochs> <save_every> --snapshot_pat
 
 This runs distributed training across multiple GPU instances on AWS. You need a management EC2 instance (any size, even t2.micro) to set up the cluster from.
 
+### 0. Provision the management instance with Terraform (optional)
+
+Instead of manually launching an EC2 instance from the console, you can use the included Terraform config to provision it automatically.
+
+**Prerequisites:** AWS CLI configured and Terraform installed.
+
+```bash
+aws configure
+# Enter: Access Key ID, Secret Access Key, region: us-east-1, output: json
+```
+
+```bash
+cd terraform
+terraform init
+terraform apply
+```
+
+This creates a `t2.micro` Ubuntu 22.04 instance with an IAM role (`AdministratorAccess` + SSM) and no inbound ports. Connect via SSM — no SSH key needed:
+
+Install the Session Manager plugin (required for SSM sessions):
+
+```bash
+curl "https://s3.amazonaws.com/session-manager-downloads/plugin/latest/ubuntu_64bit/session-manager-plugin.deb" -o "/tmp/session-manager-plugin.deb"
+sudo dpkg -i /tmp/session-manager-plugin.deb
+```
+
+Then connect:
+
+```bash
+aws ssm start-session --target <instance_id> --region us-east-1
+# instance_id is printed in terraform output
+```
+
+> **Tear down:** Run `terraform destroy` when done to avoid ongoing charges.
+
+---
+
 ### 1. On your management EC2 instance, install pcluster
 
 ```bash
@@ -96,6 +133,8 @@ pcluster version
 > Each new session you'll need to reactivate the venv: `source ~/apc-ve/bin/activate`
 
 ### 2. Attach an IAM role to the management instance
+
+> **Skip this step if you used Terraform** — the IAM role is already attached.
 
 Go to **AWS Console → EC2 → Your instance → Actions → Security → Modify IAM role** and attach a role with `AdministratorAccess`. This lets pcluster talk to AWS APIs without credentials.
 
